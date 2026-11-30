@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>K.A.I. Face ID</title>
+<!-- Libreria ufficiale delle Mini App di Telegram -->
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  :root { color-scheme: light dark; }
+  body { font-family: -apple-system, system-ui, sans-serif; margin: 0; padding: 24px 20px;
+         background: var(--tg-theme-bg-color, #fff); color: var(--tg-theme-text-color, #111); text-align: center; }
+  h1 { font-size: 20px; margin: 8px 0 4px; }
+  p { font-size: 15px; line-height: 1.4; color: var(--tg-theme-hint-color, #666); }
+  .icona { font-size: 56px; }
+  button { margin-top: 18px; width: 100%; padding: 14px; font-size: 17px; border: 0; border-radius: 12px;
+           background: var(--tg-theme-button-color, #2481cc); color: var(--tg-theme-button-text-color, #fff); }
+  #stato { margin-top: 16px; font-weight: 600; color: var(--tg-theme-text-color, #111); }
+</style>
+</head>
+<body>
+<div class="icona">🔐</div>
+<h1 id="titolo">K.A.I.</h1>
+<p id="testo">Caricamento…</p>
+<button id="pulsante" hidden>Continua</button>
+<div id="stato"></div>
+<script>
+/*
+  K.A.I. — conferma con Face ID (Fase 5, passo 9).
+  Questa pagina NON contiene segreti e non manda dati da nessuna parte tranne che al bot, tramite Telegram.
+  - Associazione (?m=reg&r=<codice>): genera sul telefono un segreto casuale, lo salva nel Portachiavi
+    dell'iPhone con il BiometricManager di Telegram (protetto da Face ID) e lo invia UNA volta a K.A.I.
+  - Conferma (?m=conf&id=<id>&n=<codice monouso>): dopo Face ID recupera il segreto e invia a K.A.I.
+    solo la firma HMAC-SHA256 di "<id>:<codice monouso>". Il segreto non lascia il telefono.
+  Documentazione: https://core.telegram.org/bots/webapps (BiometricManager, Bot API 7.2; sendData).
+*/
+const tg = window.Telegram && window.Telegram.WebApp;
+const par = new URLSearchParams(location.search);
+const modo = par.get("m");
+const $ = (id) => document.getElementById(id);
+
+function mostra(titolo, testo, stato) {
+  $("titolo").textContent = titolo;
+  $("testo").textContent = testo || "";
+  $("stato").textContent = stato || "";
+}
+
+function hex(buffer) {
+  return Array.from(new Uint8Array(buffer)).map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function firma(segreto, messaggio) {
+  const enc = new TextEncoder();
+  const chiave = await crypto.subtle.importKey("raw", enc.encode(segreto), { name: "HMAC", hash: "SHA-256" },
+                                              false, ["sign"]);
+  return hex(await crypto.subtle.sign("HMAC", chiave, enc.encode(messaggio)));
+}
+
+function invia(dati) {
+  tg.sendData(JSON.stringify(dati));   // chiude la pagina e consegna i dati al bot
+}
+
+function avvio() {
+  // Le Mini App aperte da un pulsante della tastiera non ricevono initData: fuori da Telegram platform è "unknown".
+  if (!tg || !tg.platform || tg.platform === "unknown") {
+    mostra("K.A.I.", "Questa pagina funziona solo dal pulsante del bot K.A.I. in Telegram.");
+    return;
+  }
+  tg.ready();
+  tg.expand();
+  const bm = tg.BiometricManager;
+  if (!bm) { mostra("Telegram da aggiornare", "Questa versione di Telegram non supporta Face ID per i bot."); return; }
+  bm.init(() => {
+    if (!bm.isBiometricAvailable) {
+      mostra("Face ID non disponibile", "Il telefono non ha un sensore biometrico disponibile per Telegram.");
+      return;
+    }
+    if (modo === "reg") associa(bm);
+    else if (modo === "conf") conferma(bm);
+    else mostra("K.A.I.", "Richiesta non riconosciuta.");
+  });
+}
+
+function associa(bm) {
+  const codice = par.get("r") || "";
+  if (!/^[0-9a-f]{32}$/.test(codice)) { mostra("Errore", "Codice di associazione non valido."); return; }
+  mostra("Associa Face ID", "K.A.I. userà Face ID di questo iPhone per confermare le azioni critiche.");
+  $("pulsante").textContent = "Attiva Face ID";
+  $("pulsante").hidden = false;
+  $("pulsante").onclick = () => {
+    $("pulsante").hidden = true;
+    bm.requestAccess({ reason: "Conferma le azioni critiche di K.A.I." }, (concesso) => {
+      if (!concesso) { mostra("Accesso negato", "Puoi riattivarlo dalle impostazioni del bot.", "Annullato"); return; }
+      const casuale = new Uint8Array(32);
+      crypto.getRandomValues(casuale);
+      const segreto = hex(casuale);
+      bm.updateBiometricToken(segreto, (salvato) => {
+        if (!salvato) { mostra("Errore", "Non sono riuscito a salvare il segreto nel Portachiavi.", "Annullato"); return; }
+        invia({ t: "reg", r: codice, s: segreto, d: bm.deviceId || "" });
+      });
+    });
+  };
+}
+
+function conferma(bm) {
+  const id = par.get("id") || "", nonce = par.get("n") || "";
+  if (!/^[0-9a-f]{10}$/.test(id) || !/^[0-9a-f]{32}$/.test(nonce)) { mostra("Errore", "Richiesta non valida."); return; }
+  if (!bm.isBiometricTokenSaved) {
+    mostra("Face ID non associato", "Associa prima Face ID con /faceid, oppure scrivi la parola chiave.");
+    return;
+  }
+  mostra("Conferma con Face ID", "Stai confermando un'azione critica richiesta a K.A.I.");
+  $("pulsante").textContent = "Conferma con Face ID";
+  $("pulsante").hidden = false;
+  $("pulsante").onclick = () => {
+    $("pulsante").hidden = true;
+    bm.authenticate({ reason: "Conferma l'azione di K.A.I." }, async (ok, segreto) => {
+      if (!ok || !segreto) { invia({ t: "conf", id: id, f: "", e: "Face ID non riuscito o annullato" }); return; }
+      invia({ t: "conf", id: id, f: await firma(segreto, id + ":" + nonce) });
+    });
+  };
+}
+
+avvio();
+</script>
+</body>
+</html>
